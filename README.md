@@ -16,7 +16,7 @@ CoinFive uses **CoinGecko Pro / Onchain DEX API** endpoints exclusively through 
 CoinFive is built natively for **Solana Seeker** and the **Solana dApp Store** around mobile-only flows rather than a shrunken desktop dashboard:
 
 - **Mobile Wallet Adapter (MWA v2 / Seeker Connect):** Connects directly to the user's Seeker wallet (via `solana_mobile_client`) with zero custody of private keys — used both for signing live **Pro Pass** payments in **SKR** or **SOL** (all core features remain unlocked for judging) and for authenticating the user's public address.
-- **Swap Hand-off & Automatic Balance Diffing:** Pre-Swap Check validates the token against the user's Guardrails, captures a lightweight Solana RPC balance snapshot (SOL, SPL, and Token-2022), hands off to **Jupiter** for user-signed execution, and diffs wallet holdings on app resume to auto-log trades into **My Last 5 Investments**.
+- **Native In-App Jupiter Swaps & Balance Diffing:** Pre-Swap Check validates the token against the user's Guardrails, lets the user pick **SOL** or **USDC** and their exact USD amount, builds an unsigned Jupiter v1 swap transaction for the exact connected wallet, signs and broadcasts directly via MWA v2 (with an **Open jup.ag** fallback), and tracks fills automatically in **My Last 5 Investments** alongside Solana RPC balance snapshots (SOL, SPL, and Token-2022).
 - **Phone-First Hardware & Ergonomics:** Uses the device camera for instant **QR Quick Checks**, constrains every view to **5 items** (with drag-to-reorder lenses) to eliminate mobile analysis paralysis, and ships a dedicated `solana` release target via `./build.sh solana` for dApp Store distribution.
 
 ## Download APK (Android / Solana Seeker)
@@ -30,7 +30,7 @@ It is acknowledged that CoinFive, or indeed any app in this genre, won't be a pe
 ## Key Features
 - **Customisable Top 5 Solana Lenses:** Pick up to 5 focused feeds (e.g. **Trending**, **Fresh**, **Movers**, **Volume**, **RWAs**, **High-Liquidity Majors**, **Watchlist**) and **hold & drag** the tabs to reorder them so your priority view is always first.
 - **Split-Card UX & Wide OHLCV Price Charts:** Tap the left side of any token card for its **5-Axis Quick Check Pentagon** (with tap-to-morph 5-period history), or tap the right side for a wider **OHLCV Price Chart** (`Hour | Day | Week | Month`) with USD/time scales.
-- **5 Guardrails & Pre-Swap Check:** Preset risk profiles (*Conservative*, *Balanced*, *Long-Tail*) plus per-rule overrides for liquidity, pool age, safety, volatility, and position sizing. Pre-Swap Check pre-fills your guardrail trade size (with easy custom USD override) before handing off to Jupiter.
+- **5 Guardrails & Native Pre-Swap Check:** Preset risk profiles (*Conservative*, *Balanced*, *Long-Tail*) plus per-rule overrides for liquidity, pool age, safety, volatility, and position sizing. Pre-Swap Check pre-fills your guardrail trade size (with easy custom USD override and **SOL/USDC** pay selector) and executes swaps natively via Jupiter + Seeker MWA v2.
 - **Auto-Tracked "My Last 5 Investments":** Snapshots connected Solana wallet balances before a swap and diffs holdings on return (or on-demand via **Sync**), recording coin bought, coin sold, and live CoinGecko P&L across `Investments | Hours | Days | Weeks`.
 - **Multi-Chain QR & Paste Quick Check:** Scan token QR codes or paste raw addresses and DEXScreener/GeckoTerminal links — full Solana support plus automatic EVM (`0x...`) chain detection (BSC, Base, Ethereum, Arbitrum, etc.) with chain badges and GeckoTerminal links.
 - **Seeker-First Mobile UX:** Light/Dark themes, compact card layout, live **RugCheck** safety overlay, and **MWA v2 (Seeker Connect)** wallet integration for swaps and Pro Pass.
@@ -45,7 +45,7 @@ The APK is built via `./build.sh` to ensure that all 3 targets (Solana dApp Stor
 
 The wallet interaction uses a proven architecture adopted from my two other Seeker dApps, *Indefinitely* and *Dung Beetle Diner*. It is based on v2 of the Mobile Wallet Adapter (MWA) — Seeker Connect — and is used in two ways:
 - **Pro Pass checkout** via live CoinGecko-quoted **SKR** or **SOL** payments to help cover CoinGecko API costs (all core features remain unlocked during hackathon judging)
-- **Swap hand-offs & wallet snapshots** for trading via Jupiter and automatically tracking your last 5 investments.
+- **Native Jupiter swaps & wallet snapshots** for signing trades directly in Seeker MWA and automatically tracking your last 5 investments.
 
 To preserve CoinGecko API security, no API key is included in the APK — all communication to CoinGecko flows through the backend (details below).
 
@@ -67,6 +67,7 @@ Deployed on Firebase (`coin-five-prod`) using **Cloud Functions for Firebase (2n
   - `GET /getPriceHistory?pool=<pool>&period=hour|day|week|month&network=<network>` — Returns cached OHLCV close-price series for the expandable price chart popup.
   - `GET /getMessages?wallet=<optional>` — Reads active time-delimited Firestore `messages/{messageId}` notices (`startAt <= now <= expiresAt`).
   - `GET /getProPassQuote` & `POST /prepareProPassTx` — Quotes live SOL/SKR Pro Pass pricing from CoinGecko and builds unsigned MWA v2 payment transactions.
+  - `POST /prepareJupiterSwap` — Quotes via Jupiter Swap API v1 (`SOL` or `USDC` input) and returns an unsigned `VersionedTransaction` ready for Seeker MWA `signAndSendTransactions`.
   - `GET /getWalletHoldings?wallet=<solana_base58>` — Queries Solana Mainnet RPC (`getBalance` + SPL Token & Token-2022 accounts) for lightweight pre/post-swap balance snapshots.
 - **Caching & Cost Control:** Short-TTL Firestore caching amortises CoinGecko API quota across users and keeps mobile latency low.
 

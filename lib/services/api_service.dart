@@ -92,6 +92,22 @@ class PreparedProPassTx {
   final bool isSelfTest;
 }
 
+class PreparedSwapTx {
+  const PreparedSwapTx({
+    required this.txBase64,
+    required this.payCurrency,
+    required this.payAmount,
+    required this.amountUsd,
+    required this.priceImpactPct,
+  });
+
+  final String txBase64;
+  final String payCurrency;
+  final double payAmount;
+  final double amountUsd;
+  final double priceImpactPct;
+}
+
 class ApiService {
   ApiService({required this.baseUrl});
 
@@ -540,6 +556,53 @@ class ApiService {
       amountNative: _toDouble(d['amountNative']),
       recipient: (d['recipient'] ?? '').toString(),
       isSelfTest: d['isSelfTest'] == true,
+    );
+  }
+
+  /// Requests an unsigned Jupiter Swap v1 VersionedTransaction from Cloud
+  /// Functions ready for Seeker MWA `signAndSendTransactions`.
+  Future<PreparedSwapTx> prepareJupiterSwap({
+    required String payer,
+    required String outputMint,
+    required String payCurrency,
+    required double amountUsd,
+    int slippageBps = 150,
+  }) async {
+    final uri = Uri.parse('$baseUrl/prepareJupiterSwap');
+    final response = await http
+        .post(
+          uri,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'payer': payer,
+            'outputMint': outputMint,
+            'payCurrency': payCurrency,
+            'amountUsd': amountUsd,
+            'slippageBps': slippageBps,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode != 200) {
+      String msg = 'Failed to build Jupiter swap (${response.statusCode})';
+      try {
+        final err = jsonDecode(response.body) as Map<String, dynamic>;
+        if (err['error'] != null) msg = err['error'].toString();
+      } catch (_) {}
+      throw StateError(msg);
+    }
+
+    final d = jsonDecode(response.body) as Map<String, dynamic>;
+    final txBase64 = (d['txBase64'] ?? '').toString();
+    if (txBase64.isEmpty) {
+      throw StateError('Jupiter returned an empty swap transaction.');
+    }
+    return PreparedSwapTx(
+      txBase64: txBase64,
+      payCurrency: (d['payCurrency'] ?? payCurrency).toString(),
+      payAmount: _toDouble(d['payAmount']),
+      amountUsd: _toDouble(d['amountUsd'], fallback: amountUsd),
+      priceImpactPct: _toDouble(d['priceImpactPct']),
     );
   }
 

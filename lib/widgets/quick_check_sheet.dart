@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -146,9 +148,13 @@ class _QuickCheckSheetState extends State<QuickCheckSheet> {
       text: suggestedUsd.toStringAsFixed(suggestedUsd < 10 ? 2 : 0),
     );
     double tradeUsd = suggestedUsd;
+    String payCurrency =
+        token.mintAddress == SolanaWalletService.solMint ? 'USDC' : 'SOL';
     bool connectingWallet = false;
+    bool executingSwap = false;
     bool logTrade = !widget.appState.isWalletConnected;
     String? walletError;
+    String? swapError;
 
     String fmtUsdAmount(double v) =>
         '\$${v.toStringAsFixed(v < 10 ? 2 : 0)}';
@@ -409,6 +415,65 @@ class _QuickCheckSheetState extends State<QuickCheckSheet> {
                             ),
                         ],
                       ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Text(
+                            'Pay with',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.textSecondary,
+                            ),
+                          ),
+                          const Spacer(),
+                          for (final sym in const ['SOL', 'USDC']) ...[
+                            if (sym == 'USDC') const SizedBox(width: 6),
+                            Builder(
+                              builder: (context) {
+                                final disabled =
+                                    (sym == 'SOL' &&
+                                        token.mintAddress ==
+                                            SolanaWalletService.solMint) ||
+                                    (sym == 'USDC' &&
+                                        token.mintAddress ==
+                                            SolanaWalletService.usdcMint);
+                                final selected = payCurrency == sym;
+                                return ChoiceChip(
+                                  selected: selected,
+                                  showCheckmark: false,
+                                  visualDensity: VisualDensity.compact,
+                                  materialTapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  label: Text(
+                                    sym,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: disabled
+                                          ? p.textMuted
+                                          : (selected
+                                              ? p.onAccent
+                                              : p.textPrimary),
+                                    ),
+                                  ),
+                                  selectedColor: p.accent,
+                                  backgroundColor: p.surface,
+                                  side: BorderSide(
+                                    color: selected ? p.accent : p.border,
+                                  ),
+                                  onSelected: disabled
+                                      ? null
+                                      : (_) => setSheetState(() {
+                                            payCurrency = sym;
+                                            swapError = null;
+                                          }),
+                                );
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
                       if (exceedsGuardrail) ...[
                         const SizedBox(height: 6),
                         Text(
@@ -509,81 +574,192 @@ class _QuickCheckSheetState extends State<QuickCheckSheet> {
                     style: TextStyle(fontSize: 11, color: p.negative),
                   ),
                 ],
+                if (swapError != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    swapError!,
+                    style: TextStyle(fontSize: 11.5, color: p.negative),
+                  ),
+                ],
 
-                const SizedBox(height: 10),
-
-                // Optional 1-tap trade logging into My Last 5 Investments
-                InkWell(
-                  onTap: () => setSheetState(() => logTrade = !logTrade),
-                  borderRadius: BorderRadius.circular(10),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: Checkbox(
-                            value: logTrade,
-                            activeColor: p.accent,
-                            onChanged: (v) =>
-                                setSheetState(() => logTrade = v ?? false),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            connected
-                                ? 'Also log ${fmtUsdAmount(tradeUsd)} manually now (wallet snapshot auto-syncs on return)'
-                                : 'Log ${fmtUsdAmount(tradeUsd)} entry in My Last 5 Investments',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: p.textSecondary,
+                if (!connected) ...[
+                  const SizedBox(height: 10),
+                  // Optional 1-tap trade logging when using external jup.ag
+                  InkWell(
+                    onTap: () => setSheetState(() => logTrade = !logTrade),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: Checkbox(
+                              value: logTrade,
+                              activeColor: p.accent,
+                              onChanged: (v) =>
+                                  setSheetState(() => logTrade = v ?? false),
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Log ${fmtUsdAmount(tradeUsd)} entry in My Last 5 Investments',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
+                ],
 
                 const SizedBox(height: 12),
 
-                Row(
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        await Clipboard.setData(
-                          ClipboardData(text: token.mintAddress),
-                        );
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Mint address copied'),
-                              duration: Duration(seconds: 1),
+                if (connected && SolanaWalletService.isMwaSupported) ...[
+                  FilledButton.icon(
+                    onPressed: executingSwap
+                        ? null
+                        : () async {
+                            final payer = widget.appState.walletAddress!;
+                            final usd =
+                                tradeUsd > 0 ? tradeUsd : suggestedUsd;
+                            setSheetState(() {
+                              executingSwap = true;
+                              swapError = null;
+                            });
+                            try {
+                              final prepared = await widget.appState.api
+                                  .prepareJupiterSwap(
+                                payer: payer,
+                                outputMint: token.mintAddress,
+                                payCurrency: payCurrency,
+                                amountUsd: usd,
+                              );
+                              final txBytes = base64Decode(prepared.txBase64);
+                              final sent = await SolanaWalletService
+                                  .signAndSendTransaction(
+                                txBytes: txBytes,
+                                authToken: widget.appState.walletAuthToken,
+                              );
+                              await widget.appState.connectWallet(
+                                sent.address,
+                                authToken: sent.authToken,
+                                label: widget.appState.walletLabel,
+                              );
+                              await widget.appState.addInvestment(
+                                InvestmentEntry(
+                                  id: '${DateTime.now().millisecondsSinceEpoch}_${token.symbol}',
+                                  symbol: token.symbol,
+                                  name: token.name,
+                                  mintAddress: token.mintAddress,
+                                  entryPriceUsd: token.priceUsd > 0
+                                      ? token.priceUsd
+                                      : 0.0001,
+                                  currentPriceUsd: token.priceUsd > 0
+                                      ? token.priceUsd
+                                      : 0.0001,
+                                  amountUsd: usd,
+                                  timestamp: DateTime.now(),
+                                  imageUrl: token.imageUrl,
+                                  walletAddress: sent.address,
+                                  soldSymbol: prepared.payCurrency,
+                                  soldAmount: prepared.payAmount,
+                                  isAutoSynced: true,
+                                ),
+                              );
+                              // Refresh snapshot after confirmation so it won't double-log later.
+                              Future<void>.delayed(
+                                const Duration(seconds: 3),
+                                () => widget.appState.captureWalletSnapshot(),
+                              );
+                              if (ctx.mounted) {
+                                Navigator.pop(ctx);
+                                final shortSig = sent.signature.length > 12
+                                    ? '${sent.signature.substring(0, 6)}…${sent.signature.substring(sent.signature.length - 4)}'
+                                    : sent.signature;
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Swapped ${fmtUsdAmount(usd)} ($payCurrency) → ${token.symbol} · Tx $shortSig',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setSheetState(() {
+                                  executingSwap = false;
+                                  swapError = e
+                                      .toString()
+                                      .replaceFirst('Bad state: ', '');
+                                });
+                              }
+                            }
+                          },
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: executingSwap
+                        ? SizedBox(
+                            width: 17,
+                            height: 17,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: p.onAccent,
                             ),
-                          );
-                        }
-                      },
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: p.textPrimary,
-                        side: BorderSide(color: p.border),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 14,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          )
+                        : const Icon(Icons.bolt_rounded, size: 19),
+                    label: Text(
+                      executingSwap
+                          ? 'Preparing & Signing Swap…'
+                          : 'Swap ${fmtUsdAmount(tradeUsd)} ($payCurrency) via Seeker MWA',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: token.mintAddress),
+                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Mint address copied'),
+                                  duration: Duration(seconds: 1),
+                                ),
+                              );
+                            }
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: p.textPrimary,
+                            side: BorderSide(color: p.border),
+                            padding: const EdgeInsets.symmetric(vertical: 11),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('Copy Mint'),
                         ),
                       ),
-                      icon: const Icon(Icons.copy_rounded, size: 17),
-                      label: const Text('Mint'),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () async {
-                          if (widget.appState.isWalletConnected) {
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
                             await widget.appState
                                 .captureWalletSnapshot()
                                 .timeout(
@@ -591,56 +767,119 @@ class _QuickCheckSheetState extends State<QuickCheckSheet> {
                                   onTimeout: () => false,
                                 );
                             widget.appState.markPendingSwapReturn();
-                          }
-                          if (logTrade && token.priceUsd > 0) {
-                            await widget.appState.addInvestment(
-                              InvestmentEntry(
-                                id: '${DateTime.now().millisecondsSinceEpoch}_${token.symbol}',
-                                symbol: token.symbol,
-                                name: token.name,
-                                mintAddress: token.mintAddress,
-                                entryPriceUsd: token.priceUsd,
-                                currentPriceUsd: token.priceUsd,
-                                amountUsd: tradeUsd > 0 ? tradeUsd : suggestedUsd,
-                                timestamp: DateTime.now(),
-                                imageUrl: token.imageUrl,
-                                walletAddress: widget.appState.walletAddress,
-                              ),
+                            final opened =
+                                await SolanaWalletService.openJupiterSwap(
+                              token.mintAddress,
                             );
-                          }
-                          final opened =
-                              await SolanaWalletService.openJupiterSwap(
-                            token.mintAddress,
-                          );
-                          if (ctx.mounted) {
-                            Navigator.pop(ctx);
-                            if (!opened) {
-                              await Clipboard.setData(
-                                ClipboardData(text: swapUrl.toString()),
-                              );
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content:
-                                        Text('Copied Jupiter swap link: $swapUrl'),
-                                  ),
+                            if (ctx.mounted) {
+                              Navigator.pop(ctx);
+                              if (!opened) {
+                                await Clipboard.setData(
+                                  ClipboardData(text: swapUrl.toString()),
                                 );
                               }
                             }
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: p.textSecondary,
+                            side: BorderSide(color: p.border),
+                            padding: const EdgeInsets.symmetric(vertical: 11),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                          label: const Text('Open jup.ag'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: token.mintAddress),
+                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Mint address copied'),
+                                duration: Duration(seconds: 1),
+                              ),
+                            );
                           }
                         },
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: p.textPrimary,
+                          side: BorderSide(color: p.border),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 14,
+                          ),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                        icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                        label: Text('Swap ${token.symbol} on Jupiter'),
+                        icon: const Icon(Icons.copy_rounded, size: 17),
+                        label: const Text('Mint'),
                       ),
-                    ),
-                  ],
-                ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            if (logTrade && token.priceUsd > 0) {
+                              await widget.appState.addInvestment(
+                                InvestmentEntry(
+                                  id: '${DateTime.now().millisecondsSinceEpoch}_${token.symbol}',
+                                  symbol: token.symbol,
+                                  name: token.name,
+                                  mintAddress: token.mintAddress,
+                                  entryPriceUsd: token.priceUsd,
+                                  currentPriceUsd: token.priceUsd,
+                                  amountUsd:
+                                      tradeUsd > 0 ? tradeUsd : suggestedUsd,
+                                  timestamp: DateTime.now(),
+                                  imageUrl: token.imageUrl,
+                                  walletAddress: widget.appState.walletAddress,
+                                ),
+                              );
+                            }
+                            final opened =
+                                await SolanaWalletService.openJupiterSwap(
+                              token.mintAddress,
+                            );
+                            if (ctx.mounted) {
+                              Navigator.pop(ctx);
+                              if (!opened) {
+                                await Clipboard.setData(
+                                  ClipboardData(text: swapUrl.toString()),
+                                );
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Copied Jupiter swap link: $swapUrl',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+                            }
+                          },
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                          label: Text('Swap ${token.symbol} on Jupiter'),
+                        ),
+                      ),
+                    ],
+                  ),
                 const SizedBox(height: 8),
                 Text(
                   'You review & sign the transaction in your own wallet. CoinFive never executes trades automatically (NFA / DYOR).',

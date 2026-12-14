@@ -261,9 +261,9 @@ class _InvestmentsScreenState extends State<InvestmentsScreen> {
                     : const Icon(Icons.refresh_rounded),
               ),
               IconButton(
-                tooltip: 'Log investment',
+                tooltip: 'Log investment manually',
                 onPressed: () => _openLogTradeSheet(context),
-                icon: Icon(Icons.add_circle_outline_rounded, color: p.accent),
+                icon: const Icon(Icons.add_circle_outline_rounded),
               ),
             ],
           ),
@@ -461,7 +461,7 @@ class _InvestmentsScreenState extends State<InvestmentsScreen> {
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
-                                  'No CoinFive trades logged yet',
+                                  'No CoinFive trades tracked yet',
                                   style: TextStyle(
                                     fontSize: 15.5,
                                     fontWeight: FontWeight.w800,
@@ -470,7 +470,9 @@ class _InvestmentsScreenState extends State<InvestmentsScreen> {
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  'Log a trade after swapping on Jupiter (or tap + above) to track your Last 5 investments and live P&L.',
+                                  appState.isWalletConnected
+                                      ? 'Swaps started from CoinFive auto-track via wallet snapshot when you return from Jupiter — or tap Sync Wallet to check for recent buys.'
+                                      : 'Connect your Seeker wallet to auto-track swaps on return from Jupiter, or log a trade manually.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
                                     fontSize: 12.5,
@@ -479,11 +481,39 @@ class _InvestmentsScreenState extends State<InvestmentsScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 16),
-                                FilledButton.icon(
-                                  onPressed: () => _openLogTradeSheet(context),
-                                  icon: const Icon(Icons.add_rounded, size: 18),
-                                  label: const Text('Log First Investment'),
-                                ),
+                                if (appState.isWalletConnected) ...[
+                                  FilledButton.icon(
+                                    onPressed: appState.syncingWalletTrades
+                                        ? null
+                                        : () => _syncWallet(context),
+                                    icon: const Icon(
+                                      Icons.sync_rounded,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      appState.syncingWalletTrades
+                                          ? 'Syncing Wallet…'
+                                          : 'Sync Wallet',
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  TextButton.icon(
+                                    onPressed: () => _openLogTradeSheet(context),
+                                    icon: const Icon(
+                                      Icons.add_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text('Log manually'),
+                                  ),
+                                ] else
+                                  FilledButton.icon(
+                                    onPressed: () => _openLogTradeSheet(context),
+                                    icon: const Icon(
+                                      Icons.add_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Log Manually'),
+                                  ),
                               ],
                             ),
                           ),

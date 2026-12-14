@@ -109,13 +109,15 @@ async function writeCache<T>(
   ttlMs: number,
 ): Promise<void> {
   try {
+    const expiresAtMs = Date.now() + ttlMs;
     await db
       .collection(collection)
       .doc(docId)
       .set({
         payload,
         fetchedAt,
-        expiresAtMs: Date.now() + ttlMs,
+        expiresAtMs,
+        expiresAt: admin.firestore.Timestamp.fromMillis(expiresAtMs),
       });
   } catch (err) {
     logger.warn("Cache write failed (non-fatal)", { collection, docId, err });
@@ -929,3 +931,159 @@ export const getWalletHoldings = onRequest({ cors: true }, async (req, res) => {
     });
   }
 });
+
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const JUPITER_SWAP_BASE = "https://api.jup.ag/swap/v1";
+
+/**
+ * POST /prepareJupiterSwap
+ * Body: { payer, outputMint, payCurrency: "SOL" | "USDC", amountUsd, slippageBps? }
+ * Quotes via Jupiter Swap API v1 and returns a base64 unsigned VersionedTransaction
+ * ready for Seeker MWA `signAndSendTransactions` using the exact connected wallet.
+ */
+export const prepareJupiterSwap = onRequest(
+  { secrets: [coingeckoApiKey], cors: true },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Use POST." });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const payer = String(body.payer ?? "").trim();
+    const outputMint = String(body.outputMint ?? "").trim();
+    const payCurrency = String(body.payCurrency ?? "SOL").toUpperCase() === "USDC"
+      ? "USDC"
+      : "SOL";
+    const amountUsd = Number(body.amountUsd ?? 0);
+    const slippageBps = Math.min(
+      Math.max(Math.round(Number(body.slippageBps ?? 150) || 150), 10),
+      1500,
+    );
+
+    if (!SOLANA_MINT_REGEX.test(payer)) {
+      res.status(400).json({ error: "Valid Solana wallet address required." });
+      return;
+    }
+    if (!SOLANA_MINT_REGEX.test(outputMint)) {
+      res.status(400).json({ error: "Valid Solana output token mint required." });
+      return;
+    }
+    if (!Number.isFinite(amountUsd) || amountUsd <= 0 || amountUsd > 50000) {
+      res.status(400).json({ error: "Enter a valid positive USD swap amount." });
+      return;
+    }
+
+    const inputMint = payCurrency === "USDC" ? USDC_MINT : SOL_MINT;
+    if (inputMint === outputMint) {
+      res.status(400).json({
+        error: `Input and output token are both ${payCurrency}. Switch pay currency.`,
+      });
+      return;
+    }
+
+    try {
+      let payAmount = amountUsd;
+      let amountAtomic = 0;
+
+      if (payCurrency === "USDC") {
+        amountAtomic = Math.max(10_000, Math.round(amountUsd * 1e6));
+      } else {
+        const pricing = await loadProPassPricing(coingeckoApiKey.value());
+        const solPriceUsd = pricing.solPriceUsd > 0 ? pricing.solPriceUsd : 150;
+        payAmount = amountUsd / solPriceUsd;
+        amountAtomic = Math.max(100_000, Math.round(payAmount * 1e9));
+      }
+
+      const quoteUrl = new URL(`${JUPITER_SWAP_BASE}/quote`);
+      quoteUrl.searchParams.set("inputMint", inputMint);
+      quoteUrl.searchParams.set("outputMint", outputMint);
+      quoteUrl.searchParams.set("amount", String(amountAtomic));
+      quoteUrl.searchParams.set("slippageBps", String(slippageBps));
+
+      const quoteRes = await fetch(quoteUrl.toString(), {
+        method: "GET",
+        headers: { accept: "application/json" },
+      });
+
+      if (!quoteRes.ok) {
+        const errText = await quoteRes.text().catch(() => "");
+        logger.warn("Jupiter quote failed", {
+          status: quoteRes.status,
+          outputMint,
+          errText: errText.slice(0, 200),
+        });
+        res.status(400).json({
+          error:
+            quoteRes.status === 400
+              ? "No Jupiter liquidity route found for this token/amount."
+              : `Jupiter quote unavailable (${quoteRes.status}). Try Open jup.ag.`,
+        });
+        return;
+      }
+
+      const quoteResponse = (await quoteRes.json()) as {
+        outAmount?: string;
+        priceImpactPct?: string;
+      };
+
+      const swapRes = await fetch(`${JUPITER_SWAP_BASE}/swap`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({
+          quoteResponse,
+          userPublicKey: payer,
+          wrapAndUnwrapSol: true,
+          dynamicComputeUnitLimit: true,
+          prioritizationFeeLamports: "auto",
+        }),
+      });
+
+      if (!swapRes.ok) {
+        const errText = await swapRes.text().catch(() => "");
+        logger.warn("Jupiter swap build failed", {
+          status: swapRes.status,
+          outputMint,
+          errText: errText.slice(0, 200),
+        });
+        res.status(502).json({
+          error: `Jupiter could not build swap transaction (${swapRes.status}).`,
+        });
+        return;
+      }
+
+      const swapData = (await swapRes.json()) as {
+        swapTransaction?: string;
+        lastValidBlockHeight?: number;
+      };
+
+      if (!swapData.swapTransaction) {
+        res.status(502).json({
+          error: "Jupiter returned an empty swap transaction.",
+        });
+        return;
+      }
+
+      res.set("Cache-Control", "no-store");
+      res.status(200).json({
+        txBase64: swapData.swapTransaction,
+        inputMint,
+        outputMint,
+        payCurrency,
+        payAmount: Number(payAmount.toFixed(payCurrency === "USDC" ? 2 : 6)),
+        amountUsd,
+        outAmountRaw: quoteResponse.outAmount ?? "0",
+        priceImpactPct: Number(quoteResponse.priceImpactPct ?? 0) || 0,
+        lastValidBlockHeight: swapData.lastValidBlockHeight ?? null,
+      });
+    } catch (error) {
+      logger.error("prepareJupiterSwap failed", { outputMint, error });
+      res.status(500).json({
+        error: error instanceof Error ? error.message : "Unknown error",
+      });
+    }
+  },
+);
