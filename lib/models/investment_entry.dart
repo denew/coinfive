@@ -38,6 +38,8 @@ class InvestmentEntry {
     this.soldAmount,
     this.boughtQuantity,
     this.isAutoSynced = false,
+    this.exitPriceUsd,
+    this.closedAt,
   });
 
   final String id;
@@ -54,8 +56,13 @@ class InvestmentEntry {
   final double? soldAmount;
   final double? boughtQuantity;
   final bool isAutoSynced;
+  final double? exitPriceUsd;
+  final DateTime? closedAt;
 
-  double get effectivePriceUsd => currentPriceUsd ?? entryPriceUsd;
+  bool get isClosed => exitPriceUsd != null || closedAt != null;
+
+  double get effectivePriceUsd =>
+      exitPriceUsd ?? currentPriceUsd ?? entryPriceUsd;
 
   double get quantity =>
       boughtQuantity ?? (entryPriceUsd > 0 ? amountUsd / entryPriceUsd : 0);
@@ -75,6 +82,8 @@ class InvestmentEntry {
   InvestmentEntry copyWith({
     double? currentPriceUsd,
     String? imageUrl,
+    double? exitPriceUsd,
+    DateTime? closedAt,
   }) {
     return InvestmentEntry(
       id: id,
@@ -91,6 +100,8 @@ class InvestmentEntry {
       soldAmount: soldAmount,
       boughtQuantity: boughtQuantity,
       isAutoSynced: isAutoSynced,
+      exitPriceUsd: exitPriceUsd ?? this.exitPriceUsd,
+      closedAt: closedAt ?? this.closedAt,
     );
   }
 
@@ -109,6 +120,8 @@ class InvestmentEntry {
         if (soldAmount != null) 'soldAmount': soldAmount,
         if (boughtQuantity != null) 'boughtQuantity': boughtQuantity,
         if (isAutoSynced) 'isAutoSynced': isAutoSynced,
+        if (exitPriceUsd != null) 'exitPriceUsd': exitPriceUsd,
+        if (closedAt != null) 'closedAt': closedAt!.toIso8601String(),
       };
 
   factory InvestmentEntry.fromJson(Map<String, dynamic> json) {
@@ -128,6 +141,10 @@ class InvestmentEntry {
       soldAmount: (json['soldAmount'] as num?)?.toDouble(),
       boughtQuantity: (json['boughtQuantity'] as num?)?.toDouble(),
       isAutoSynced: json['isAutoSynced'] == true,
+      exitPriceUsd: (json['exitPriceUsd'] as num?)?.toDouble(),
+      closedAt: json['closedAt'] != null
+          ? DateTime.tryParse(json['closedAt'].toString())
+          : null,
     );
   }
 }

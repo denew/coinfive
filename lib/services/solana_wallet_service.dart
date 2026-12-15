@@ -183,6 +183,32 @@ class SolanaWalletService {
     return openExternalUrl(jupiterSwapUri(outputMint).toString());
   }
 
+  /// Jupiter deep link pre-filled to SELL [inputMint] into SOL or USDC.
+  static Uri jupiterSellUri(
+    String inputMint, {
+    String receiveCurrency = 'SOL',
+  }) {
+    final trimmed = inputMint.trim();
+    final wantUsdc = receiveCurrency.toUpperCase() == 'USDC';
+    final buyMint = wantUsdc
+        ? (trimmed == usdcMint ? solMint : usdcMint)
+        : (trimmed == solMint ? usdcMint : solMint);
+    return Uri.https('jup.ag', '/swap', {
+      'sell': trimmed,
+      'buy': buyMint,
+    });
+  }
+
+  /// Opens Jupiter sell swap in an external browser / Seeker wallet dApp browser.
+  static Future<bool> openJupiterSell(
+    String inputMint, {
+    String receiveCurrency = 'SOL',
+  }) async {
+    return openExternalUrl(
+      jupiterSellUri(inputMint, receiveCurrency: receiveCurrency).toString(),
+    );
+  }
+
   /// Opens an external HTTPS link (Jupiter, CoinGecko attribution, etc.).
   static Future<bool> openExternalUrl(String url) async {
     final uri = Uri.tryParse(url);

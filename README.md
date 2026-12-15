@@ -35,6 +35,13 @@ It is acknowledged that CoinFive, or indeed any app in this genre, won't be a pe
 - **Multi-Chain QR & Paste Quick Check:** Scan token QR codes or paste raw addresses and DEXScreener/GeckoTerminal links — full Solana support plus automatic EVM (`0x...`) chain detection (BSC, Base, Ethereum, Arbitrum, etc.) with chain badges and GeckoTerminal links.
 - **Seeker-First Mobile UX:** Light/Dark themes, compact card layout, live **RugCheck** safety overlay, and **MWA v2 (Seeker Connect)** wallet integration for swaps and Pro Pass.
 
+## What's New in v1.1 *(Post-Submission Branch)*
+Following the v1.0 hackathon submission (`v1.0-hackathon` tag on `main`), development continues on the `v1.1` branch with focused quality-of-life improvements driven by real-world testing:
+
+- **Investments → Price Chart & Watch/Swap:** Tapping any entry in **My Last 5 Investments** now opens its live OHLCV **Price Chart** popup — complete with your **Entry** price marker and direct **Watch** and **Sell / Buy** actions — even if the token has rolled off the *Fresh* list or wasn't on your Watchlist.
+- **Native Seeker MWA Sell:** Extended the in-app Jupiter v1 swap flow (`POST /prepareJupiterSwap`) with a **Buy | Sell** toggle, live on-chain token balance lookup (SPL & Token-2022), `25% | 50% | 75% | 100%` quick-sell presets into **SOL** or **USDC**, and automatic `SOLD` P&L lock-in on full exits (plus sell-direction `jup.ag` fallback).
+- **Safer Investment History:** Replaced the exposed `×` delete button on investment cards with a chart chevron (`>`) to prevent accidental removals; manual cleanup remains available via long-press confirmation.
+
 ## Technical
 The application consists of two parts — the Flutter/Dart frontend and a Firebase Cloud Functions backend gateway for Coingecko API calls.
 
@@ -67,7 +74,7 @@ Deployed on Firebase (`coin-five-prod`) using **Cloud Functions for Firebase (2n
   - `GET /getPriceHistory?pool=<pool>&period=hour|day|week|month&network=<network>` — Returns cached OHLCV close-price series for the expandable price chart popup.
   - `GET /getMessages?wallet=<optional>` — Reads active time-delimited Firestore `messages/{messageId}` notices (`startAt <= now <= expiresAt`).
   - `GET /getProPassQuote` & `POST /prepareProPassTx` — Quotes live SOL/SKR Pro Pass pricing from CoinGecko and builds unsigned MWA v2 payment transactions.
-  - `POST /prepareJupiterSwap` — Quotes via Jupiter Swap API v1 (`SOL` or `USDC` input) and returns an unsigned `VersionedTransaction` ready for Seeker MWA `signAndSendTransactions`.
+  - `POST /prepareJupiterSwap` — Quotes via Jupiter Swap API v1 for both **Buy** (`SOL`/`USDC` → token) and **Sell** (token → `SOL`/`USDC`, reading exact on-chain SPL / Token-2022 balances) and returns an unsigned `VersionedTransaction` ready for Seeker MWA `signAndSendTransactions`.
   - `GET /getWalletHoldings?wallet=<solana_base58>` — Queries Solana Mainnet RPC (`getBalance` + SPL Token & Token-2022 accounts) for lightweight pre/post-swap balance snapshots.
 - **Caching & Cost Control:** Short-TTL Firestore caching amortises CoinGecko API quota across users and keeps mobile latency low.
 

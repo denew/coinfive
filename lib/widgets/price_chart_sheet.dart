@@ -1,31 +1,40 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
+import '../models/investment_entry.dart';
 import '../models/token_item.dart';
 import '../services/api_service.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import 'coingecko_attribution.dart';
 import 'quick_check_sheet.dart';
+import 'swap_handoff_sheet.dart';
 import 'system_message_card.dart';
 import 'token_avatar.dart';
 
-/// Focused, wider Price Chart popup opened from the right-hand side of any
-/// Home token card, with `Hour | Day | Week | Month` period pills.
+/// Focused, wider Price Chart popup opened from any Home token card or
+/// Investments entry, with `Hour | Day | Week | Month` period pills and
+/// direct Watch / Swap actions.
 class PriceChartSheet extends StatefulWidget {
   const PriceChartSheet({
     super.key,
     required this.token,
     required this.appState,
+    this.entryPriceUsd,
+    this.investment,
   });
 
   final TokenItem token;
   final AppState appState;
+  final double? entryPriceUsd;
+  final InvestmentEntry? investment;
 
   static Future<void> show(
     BuildContext context, {
     required TokenItem token,
     required AppState appState,
+    double? entryPriceUsd,
+    InvestmentEntry? investment,
   }) {
     final p = context.palette;
     return showModalBottomSheet<void>(
@@ -35,7 +44,15 @@ class PriceChartSheet extends StatefulWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      builder: (_) => PriceChartSheet(token: token, appState: appState),
+      builder: (_) => ListenableBuilder(
+        listenable: appState,
+        builder: (_, _) => PriceChartSheet(
+          token: token,
+          appState: appState,
+          entryPriceUsd: entryPriceUsd,
+          investment: investment,
+        ),
+      ),
     );
   }
 
@@ -225,12 +242,45 @@ class _PriceChartSheetState extends State<PriceChartSheet> {
                       final maxX = (pts.length - 1).toDouble();
                       final midIdx = pts.length ~/ 2;
 
+                      final entryY = widget.entryPriceUsd;
+                      final showEntryLine = entryY != null &&
+                          entryY > 0 &&
+                          entryY >= minY &&
+                          entryY <= maxY;
+
                       return LineChart(
                         LineChartData(
                           minX: 0,
                           maxX: maxX,
                           minY: minY,
                           maxY: maxY,
+                          extraLinesData: showEntryLine
+                              ? ExtraLinesData(
+                                  horizontalLines: [
+                                    HorizontalLine(
+                                      y: entryY,
+                                      color: p.accent.withValues(alpha: 0.85),
+                                      strokeWidth: 1.2,
+                                      dashArray: const [5, 4],
+                                      label: HorizontalLineLabel(
+                                        show: true,
+                                        alignment: Alignment.topLeft,
+                                        padding: const EdgeInsets.only(
+                                          left: 4,
+                                          bottom: 2,
+                                        ),
+                                        style: SystemMessageCard.monoStyle(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.accent,
+                                        ),
+                                        labelResolver: (_) =>
+                                            'Entry ${_formatUsd(entryY)}',
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : const ExtraLinesData(),
                           gridData: FlGridData(
                             show: true,
                             drawVerticalLine: false,
@@ -424,24 +474,105 @@ class _PriceChartSheetState extends State<PriceChartSheet> {
             ),
           ],
 
+          if (widget.entryPriceUsd != null && widget.entryPriceUsd! > 0) ...[
+            const SizedBox(height: 8),
+            _MiniRangeBox(
+              label: 'Your Entry',
+              value: _formatUsd(widget.entryPriceUsd!),
+              accentValue: true,
+            ),
+          ],
+
           const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: () {
-                    Navigator.pop(context);
-                    QuickCheckSheet.show(
-                      context,
-                      token: token,
-                      appState: widget.appState,
-                    );
-                  },
-                  icon: const Icon(Icons.pentagon_outlined, size: 18),
-                  label: const Text('Full 5-Axis Quick Check'),
-                ),
+          Builder(
+            builder: (context) {
+              final watched = widget.appState.isWatched(token.mintAddress);
+              final openInvestment =
+                  widget.investment != null && !widget.investment!.isClosed;
+              return Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final err = await widget.appState.toggleWatch(token);
+                        if (err != null && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(err)),
+                          );
+                        }
+                      },
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: watched ? p.accent : p.textPrimary,
+                        side: BorderSide(
+                          color: watched ? p.accent : p.border,
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: Icon(
+                        watched
+                            ? Icons.bookmark_rounded
+                            : Icons.bookmark_border_rounded,
+                        size: 18,
+                      ),
+                      label: Text(watched ? 'Watching' : 'Watch'),
+                    ),
+                  ),
+                  if (token.isSolana) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          final navCtx = Navigator.of(context).context;
+                          Navigator.pop(context);
+                          SwapHandoffSheet.show(
+                            navCtx,
+                            token: token,
+                            appState: widget.appState,
+                            initialSide: openInvestment
+                                ? SwapSide.sell
+                                : SwapSide.buy,
+                            investment: widget.investment,
+                          );
+                        },
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(Icons.swap_horiz_rounded, size: 19),
+                        label: Text(openInvestment ? 'Sell / Buy' : 'Swap'),
+                      ),
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () {
+              final navCtx = Navigator.of(context).context;
+              Navigator.pop(context);
+              QuickCheckSheet.show(
+                navCtx,
+                token: token,
+                appState: widget.appState,
+              );
+            },
+            style: OutlinedButton.styleFrom(
+              foregroundColor: p.textSecondary,
+              side: BorderSide(color: p.border),
+              padding: const EdgeInsets.symmetric(vertical: 11),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
               ),
-            ],
+            ),
+            icon: const Icon(Icons.pentagon_outlined, size: 17),
+            label: const Text('Full 5-Axis Quick Check'),
           ),
           const SizedBox(height: 10),
           const Center(child: CoinGeckoAttribution(compact: true)),
@@ -452,10 +583,15 @@ class _PriceChartSheetState extends State<PriceChartSheet> {
 }
 
 class _MiniRangeBox extends StatelessWidget {
-  const _MiniRangeBox({required this.label, required this.value});
+  const _MiniRangeBox({
+    required this.label,
+    required this.value,
+    this.accentValue = false,
+  });
 
   final String label;
   final String value;
+  final bool accentValue;
 
   @override
   Widget build(BuildContext context) {
@@ -465,7 +601,9 @@ class _MiniRangeBox extends StatelessWidget {
       decoration: BoxDecoration(
         color: p.bg,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: p.border),
+        border: Border.all(
+          color: accentValue ? p.accent.withValues(alpha: 0.45) : p.border,
+        ),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -476,7 +614,7 @@ class _MiniRangeBox extends StatelessWidget {
             style: SystemMessageCard.monoStyle(
               fontSize: 12,
               fontWeight: FontWeight.w700,
-              color: p.textPrimary,
+              color: accentValue ? p.accent : p.textPrimary,
             ),
           ),
         ],

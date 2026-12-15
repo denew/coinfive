@@ -486,14 +486,70 @@ class AppState extends ChangeNotifier {
     await _persistInvestments();
   }
 
+  Future<void> updateInvestmentPrice(
+    String mintAddress,
+    double priceUsd, {
+    String? imageUrl,
+  }) async {
+    if (priceUsd <= 0) return;
+    var changed = false;
+    for (var i = 0; i < _investments.length; i++) {
+      final e = _investments[i];
+      if (e.mintAddress == mintAddress && !e.isClosed) {
+        _investments[i] = e.copyWith(
+          currentPriceUsd: priceUsd,
+          imageUrl: e.imageUrl ?? imageUrl,
+        );
+        changed = true;
+      }
+    }
+    if (changed) {
+      notifyListeners();
+      await _persistInvestments();
+    }
+  }
+
+  /// Locks in the exit price on an open investment entry (or all open entries
+  /// for [mintAddress]) when the user sells 100% of their position.
+  Future<void> closeInvestment({
+    String? id,
+    required String mintAddress,
+    required double exitPriceUsd,
+  }) async {
+    if (exitPriceUsd <= 0) return;
+    final now = DateTime.now();
+    var changed = false;
+    for (var i = 0; i < _investments.length; i++) {
+      final e = _investments[i];
+      final matches = id != null
+          ? e.id == id
+          : (e.mintAddress == mintAddress && !e.isClosed);
+      if (matches && !e.isClosed) {
+        _investments[i] = e.copyWith(
+          currentPriceUsd: exitPriceUsd,
+          exitPriceUsd: exitPriceUsd,
+          closedAt: now,
+        );
+        changed = true;
+      }
+    }
+    if (changed) {
+      notifyListeners();
+      await _persistInvestments();
+    }
+  }
+
   Future<void> refreshInvestmentPrices() async {
     if (_investments.isEmpty || _refreshingInvestments) return;
     _refreshingInvestments = true;
     notifyListeners();
 
     try {
-      final uniqueMints =
-          _investments.take(10).map((e) => e.mintAddress).toSet();
+      final uniqueMints = _investments
+          .where((e) => !e.isClosed)
+          .take(10)
+          .map((e) => e.mintAddress)
+          .toSet();
       final latestPrices = <String, double>{};
       final latestImages = <String, String?>{};
 

@@ -937,9 +937,11 @@ const JUPITER_SWAP_BASE = "https://api.jup.ag/swap/v1";
 
 /**
  * POST /prepareJupiterSwap
- * Body: { payer, outputMint, payCurrency: "SOL" | "USDC", amountUsd, slippageBps? }
- * Quotes via Jupiter Swap API v1 and returns a base64 unsigned VersionedTransaction
- * ready for Seeker MWA `signAndSendTransactions` using the exact connected wallet.
+ * Supports both Buy and Sell via Jupiter Swap API v1:
+ *   Buy  (default): { payer, side?: "buy", outputMint, payCurrency: "SOL" | "USDC", amountUsd, slippageBps? }
+ *   Sell          : { payer, side: "sell", inputMint, receiveCurrency?: "SOL" | "USDC", sellPct?: 1..100, tokenAmount?: number, slippageBps? }
+ * Returns a base64 unsigned VersionedTransaction ready for Seeker MWA
+ * `signAndSendTransactions` using the exact connected wallet.
  */
 export const prepareJupiterSwap = onRequest(
   { secrets: [coingeckoApiKey], cors: true },
@@ -951,11 +953,9 @@ export const prepareJupiterSwap = onRequest(
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const payer = String(body.payer ?? "").trim();
-    const outputMint = String(body.outputMint ?? "").trim();
-    const payCurrency = String(body.payCurrency ?? "SOL").toUpperCase() === "USDC"
-      ? "USDC"
-      : "SOL";
-    const amountUsd = Number(body.amountUsd ?? 0);
+    const side = String(body.side ?? "buy").toLowerCase() === "sell"
+      ? "sell"
+      : "buy";
     const slippageBps = Math.min(
       Math.max(Math.round(Number(body.slippageBps ?? 150) || 150), 10),
       1500,
@@ -965,6 +965,259 @@ export const prepareJupiterSwap = onRequest(
       res.status(400).json({ error: "Valid Solana wallet address required." });
       return;
     }
+
+    if (side === "sell") {
+      const inputMint = String(body.inputMint ?? body.tokenMint ?? "").trim();
+      const receiveCurrency =
+        String(body.receiveCurrency ?? body.payCurrency ?? "SOL").toUpperCase() ===
+        "USDC"
+          ? "USDC"
+          : "SOL";
+      const outputMint = receiveCurrency === "USDC" ? USDC_MINT : SOL_MINT;
+      const sellPctRaw = body.sellPct != null ? Number(body.sellPct) : null;
+      const tokenAmountRaw =
+        body.tokenAmount != null ? Number(body.tokenAmount) : null;
+
+      if (!SOLANA_MINT_REGEX.test(inputMint)) {
+        res.status(400).json({ error: "Valid Solana token mint required to sell." });
+        return;
+      }
+      if (inputMint === outputMint) {
+        res.status(400).json({
+          error: `Token and receive currency are both ${receiveCurrency}. Switch receive currency.`,
+        });
+        return;
+      }
+
+      const sellPct =
+        sellPctRaw != null && Number.isFinite(sellPctRaw)
+          ? Math.min(Math.max(sellPctRaw, 1), 100)
+          : null;
+      const explicitUiAmount =
+        tokenAmountRaw != null &&
+        Number.isFinite(tokenAmountRaw) &&
+        tokenAmountRaw > 0
+          ? tokenAmountRaw
+          : null;
+
+      if (sellPct === null && explicitUiAmount === null) {
+        res.status(400).json({
+          error: "Specify a sell percentage (1-100) or positive token amount.",
+        });
+        return;
+      }
+
+      try {
+        const owner = new PublicKey(payer);
+        const connection = new Connection(SOLANA_MAINNET_RPC, "confirmed");
+
+        let totalRaw = 0n;
+        let decimals = 0;
+
+        if (inputMint === SOL_MINT) {
+          const lamports = await connection.getBalance(owner, "confirmed");
+          // Reserve 0.005 SOL for network + priority fees so the tx can land.
+          const feeReserve = 5_000_000;
+          const spendable = Math.max(0, lamports - feeReserve);
+          totalRaw = BigInt(spendable);
+          decimals = 9;
+        } else {
+          const mintPubkey = new PublicKey(inputMint);
+          const [splAccounts, token2022Accounts] = await Promise.all([
+            connection
+              .getParsedTokenAccountsByOwner(owner, {
+                mint: mintPubkey,
+              })
+              .catch(() => ({ value: [] })),
+            connection
+              .getParsedTokenAccountsByOwner(owner, {
+                programId: TOKEN_2022_PROGRAM_ID,
+              })
+              .catch(() => ({ value: [] })),
+          ]);
+
+          const seenPubkeys = new Set<string>();
+          const matchingAccounts = [
+            ...splAccounts.value,
+            ...token2022Accounts.value,
+          ];
+
+          for (const acc of matchingAccounts) {
+            const key = acc.pubkey.toBase58();
+            if (seenPubkeys.has(key)) continue;
+            seenPubkeys.add(key);
+
+            const parsed = acc.account.data.parsed as
+              | {
+                  info?: {
+                    mint?: string;
+                    tokenAmount?: { amount?: string; decimals?: number };
+                  };
+                }
+              | undefined;
+            if (parsed?.info?.mint !== inputMint) continue;
+            const rawStr = parsed?.info?.tokenAmount?.amount ?? "0";
+            const accDecimals = parsed?.info?.tokenAmount?.decimals ?? 0;
+            try {
+              const rawVal = BigInt(rawStr);
+              if (rawVal > 0n) {
+                totalRaw += rawVal;
+                decimals = accDecimals;
+              }
+            } catch {
+              // Ignore unparseable amount
+            }
+          }
+        }
+
+        if (totalRaw <= 0n) {
+          res.status(400).json({
+            error: "No balance of this token found in your connected wallet.",
+          });
+          return;
+        }
+
+        let amountAtomic: bigint;
+        if (sellPct !== null) {
+          if (sellPct >= 100) {
+            amountAtomic = totalRaw;
+          } else {
+            const bps = BigInt(Math.round(sellPct * 100));
+            amountAtomic = (totalRaw * bps) / 10000n;
+          }
+        } else {
+          const factor = 10 ** decimals;
+          const computed = BigInt(Math.floor(explicitUiAmount! * factor));
+          amountAtomic = computed > totalRaw ? totalRaw : computed;
+        }
+
+        if (amountAtomic <= 0n) {
+          res.status(400).json({
+            error: "Sell amount is too small after rounding.",
+          });
+          return;
+        }
+
+        const quoteUrl = new URL(`${JUPITER_SWAP_BASE}/quote`);
+        quoteUrl.searchParams.set("inputMint", inputMint);
+        quoteUrl.searchParams.set("outputMint", outputMint);
+        quoteUrl.searchParams.set("amount", amountAtomic.toString());
+        quoteUrl.searchParams.set("slippageBps", String(slippageBps));
+
+        const quoteRes = await fetch(quoteUrl.toString(), {
+          method: "GET",
+          headers: { accept: "application/json" },
+        });
+
+        if (!quoteRes.ok) {
+          const errText = await quoteRes.text().catch(() => "");
+          logger.warn("Jupiter sell quote failed", {
+            status: quoteRes.status,
+            inputMint,
+            outputMint,
+            errText: errText.slice(0, 200),
+          });
+          res.status(400).json({
+            error:
+              quoteRes.status === 400
+                ? "No Jupiter liquidity route found to sell this token/amount."
+                : `Jupiter quote unavailable (${quoteRes.status}). Try Open jup.ag.`,
+          });
+          return;
+        }
+
+        const quoteResponse = (await quoteRes.json()) as {
+          outAmount?: string;
+          priceImpactPct?: string;
+        };
+
+        const swapRes = await fetch(`${JUPITER_SWAP_BASE}/swap`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json",
+          },
+          body: JSON.stringify({
+            quoteResponse,
+            userPublicKey: payer,
+            wrapAndUnwrapSol: true,
+            dynamicComputeUnitLimit: true,
+            prioritizationFeeLamports: "auto",
+          }),
+        });
+
+        if (!swapRes.ok) {
+          const errText = await swapRes.text().catch(() => "");
+          logger.warn("Jupiter sell swap build failed", {
+            status: swapRes.status,
+            inputMint,
+            errText: errText.slice(0, 200),
+          });
+          res.status(502).json({
+            error: `Jupiter could not build sell transaction (${swapRes.status}).`,
+          });
+          return;
+        }
+
+        const swapData = (await swapRes.json()) as {
+          swapTransaction?: string;
+          lastValidBlockHeight?: number;
+        };
+
+        if (!swapData.swapTransaction) {
+          res.status(502).json({
+            error: "Jupiter returned an empty sell transaction.",
+          });
+          return;
+        }
+
+        const sellUiAmount = Number(amountAtomic) / 10 ** decimals;
+        const outRaw = Number(quoteResponse.outAmount ?? "0");
+        const receiveDecimals = receiveCurrency === "USDC" ? 6 : 9;
+        const receiveAmount =
+          Number.isFinite(outRaw) && outRaw > 0
+            ? outRaw / 10 ** receiveDecimals
+            : 0;
+
+        let estimatedUsd = receiveAmount;
+        if (receiveCurrency === "SOL") {
+          const pricing = await loadProPassPricing(coingeckoApiKey.value());
+          const solPriceUsd = pricing.solPriceUsd > 0 ? pricing.solPriceUsd : 150;
+          estimatedUsd = receiveAmount * solPriceUsd;
+        }
+
+        res.set("Cache-Control", "no-store");
+        res.status(200).json({
+          txBase64: swapData.swapTransaction,
+          side: "sell",
+          inputMint,
+          outputMint,
+          payCurrency: receiveCurrency,
+          receiveCurrency,
+          payAmount: Number(sellUiAmount.toFixed(6)),
+          receiveAmount: Number(
+            receiveAmount.toFixed(receiveCurrency === "USDC" ? 2 : 6),
+          ),
+          amountUsd: Number(estimatedUsd.toFixed(2)),
+          outAmountRaw: quoteResponse.outAmount ?? "0",
+          priceImpactPct: Number(quoteResponse.priceImpactPct ?? 0) || 0,
+          lastValidBlockHeight: swapData.lastValidBlockHeight ?? null,
+        });
+      } catch (error) {
+        logger.error("prepareJupiterSwap (sell) failed", { inputMint, error });
+        res.status(500).json({
+          error: error instanceof Error ? error.message : "Unknown error",
+        });
+      }
+      return;
+    }
+
+    const outputMint = String(body.outputMint ?? "").trim();
+    const payCurrency = String(body.payCurrency ?? "SOL").toUpperCase() === "USDC"
+      ? "USDC"
+      : "SOL";
+    const amountUsd = Number(body.amountUsd ?? 0);
+
     if (!SOLANA_MINT_REGEX.test(outputMint)) {
       res.status(400).json({ error: "Valid Solana output token mint required." });
       return;
@@ -1070,6 +1323,7 @@ export const prepareJupiterSwap = onRequest(
       res.set("Cache-Control", "no-store");
       res.status(200).json({
         txBase64: swapData.swapTransaction,
+        side: "buy",
         inputMint,
         outputMint,
         payCurrency,

@@ -183,6 +183,19 @@ void main() {
       ).toString(),
       'https://jup.ag/swap?sell=So11111111111111111111111111111111111111112&buy=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
     );
+    expect(
+      SolanaWalletService.jupiterSellUri(
+        'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+      ).toString(),
+      'https://jup.ag/swap?sell=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&buy=So11111111111111111111111111111111111111112',
+    );
+    expect(
+      SolanaWalletService.jupiterSellUri(
+        'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+        receiveCurrency: 'USDC',
+      ).toString(),
+      'https://jup.ag/swap?sell=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&buy=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    );
   });
 
   test('InvestmentEntry P&L math & Last 5 period bucketing', () {
@@ -201,6 +214,17 @@ void main() {
     expect(trade.currentValueUsd, closeTo(15.0, 0.001));
     expect(trade.pnlUsd, closeTo(5.0, 0.001));
     expect(trade.pnlPct, closeTo(50.0, 0.001));
+    expect(trade.isClosed, isFalse);
+
+    final closed = trade.copyWith(
+      exitPriceUsd: 0.02,
+      closedAt: now,
+      currentPriceUsd: 0.005,
+    );
+    expect(closed.isClosed, isTrue);
+    expect(closed.effectivePriceUsd, closeTo(0.02, 0.0001));
+    expect(closed.pnlUsd, closeTo(10.0, 0.001));
+    expect(InvestmentEntry.fromJson(closed.toJson()).isClosed, isTrue);
 
     final hourBuckets = InvestmentPeriodBucket.buildLastFive(
       [trade],

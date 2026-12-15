@@ -4,6 +4,7 @@ import '../models/investment_entry.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../utils/solana_address.dart';
+import '../widgets/price_chart_sheet.dart';
 import '../widgets/system_message_card.dart';
 import '../widgets/token_avatar.dart';
 
@@ -20,6 +21,79 @@ class InvestmentsScreen extends StatefulWidget {
 
 class _InvestmentsScreenState extends State<InvestmentsScreen> {
   InvestmentViewMode _mode = InvestmentViewMode.investments;
+  String? _openingEntryId;
+
+  Future<void> _openInvestmentChart(
+    BuildContext context,
+    InvestmentEntry entry,
+  ) async {
+    if (_openingEntryId != null) return;
+    if (entry.mintAddress.length < 32) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No valid mint address saved for ${entry.symbol}')),
+      );
+      return;
+    }
+
+    setState(() => _openingEntryId = entry.id);
+    try {
+      final tok = await widget.appState.api.quickCheck(entry.mintAddress);
+      if (tok.isLive && tok.priceUsd > 0) {
+        await widget.appState.updateInvestmentPrice(
+          entry.mintAddress,
+          tok.priceUsd,
+          imageUrl: tok.imageUrl,
+        );
+      }
+      if (!context.mounted) return;
+      await PriceChartSheet.show(
+        context,
+        token: tok,
+        appState: widget.appState,
+        entryPriceUsd: entry.entryPriceUsd,
+        investment: entry,
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load live chart for ${entry.symbol}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _openingEntryId = null);
+    }
+  }
+
+  Future<void> _confirmRemove(
+    BuildContext context,
+    InvestmentEntry entry,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${entry.symbol}?'),
+        content: const Text(
+          'This removes the entry from your local CoinFive history. It does not affect your wallet balance.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(
+              'Remove',
+              style: TextStyle(color: context.palette.negative),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await widget.appState.removeInvestment(entry.id);
+    }
+  }
 
   String _fmtUsd(double v, {bool signed = false}) {
     final sign = signed ? (v >= 0 ? '+' : '-') : (v < 0 ? '-' : '');
@@ -526,141 +600,200 @@ class _InvestmentsScreenState extends State<InvestmentsScreen> {
                                 final e = last5[idx];
                                 final pos = e.pnlUsd >= 0;
                                 final c = pos ? p.positive : p.negative;
+                                final isOpening = _openingEntryId == e.id;
                                 return Padding(
                                   padding: const EdgeInsets.only(bottom: 10),
-                                  child: Container(
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: p.surface,
+                                  child: Material(
+                                    color: p.surface,
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: InkWell(
+                                      onTap: () =>
+                                          _openInvestmentChart(context, e),
+                                      onLongPress: () =>
+                                          _confirmRemove(context, e),
                                       borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(color: p.border),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        TokenAvatar(
-                                          symbol: e.symbol,
-                                          imageUrl: e.imageUrl,
-                                          size: 36,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          border: Border.all(color: p.border),
                                         ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Row(
+                                        child: Row(
+                                          children: [
+                                            TokenAvatar(
+                                              symbol: e.symbol,
+                                              imageUrl: e.imageUrl,
+                                              size: 36,
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
                                                 children: [
-                                                  Flexible(
-                                                    child: Text(
-                                                      e.symbol,
+                                                  Row(
+                                                    children: [
+                                                      Flexible(
+                                                        child: Text(
+                                                          e.symbol,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            fontSize: 14.5,
+                                                            fontWeight:
+                                                                FontWeight.w800,
+                                                            color:
+                                                                p.textPrimary,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      if (e.isClosed) ...[
+                                                        const SizedBox(width: 6),
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 5,
+                                                            vertical: 1,
+                                                          ),
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: p.positive
+                                                                .withValues(
+                                                              alpha: 0.16,
+                                                            ),
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                                        5),
+                                                          ),
+                                                          child: Text(
+                                                            'SOLD',
+                                                            style: TextStyle(
+                                                              fontSize: 9,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w800,
+                                                              color: p.positive,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ] else if (e
+                                                          .isAutoSynced) ...[
+                                                        const SizedBox(width: 6),
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 5,
+                                                            vertical: 1,
+                                                          ),
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: p.accent
+                                                                .withValues(
+                                                              alpha: 0.14,
+                                                            ),
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                                        5),
+                                                          ),
+                                                          child: Text(
+                                                            'AUTO',
+                                                            style: TextStyle(
+                                                              fontSize: 9,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w800,
+                                                              color: p.accent,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    '${_fmtPrice(e.entryPriceUsd)} → ${_fmtPrice(e.effectivePriceUsd)}',
+                                                    style: SystemMessageCard
+                                                        .monoStyle(
+                                                      fontSize: 11,
+                                                      color: p.textSecondary,
+                                                    ),
+                                                  ),
+                                                  if (e.soldSymbol != null ||
+                                                      e.shortWallet !=
+                                                          null) ...[
+                                                    const SizedBox(height: 2),
+                                                    Text(
+                                                      [
+                                                        if (e.soldSymbol !=
+                                                                null &&
+                                                            e.soldAmount !=
+                                                                null)
+                                                          'Paid ${e.soldAmount! >= 1 ? e.soldAmount!.toStringAsFixed(2) : e.soldAmount!.toStringAsFixed(4)} ${e.soldSymbol}',
+                                                        if (e.shortWallet !=
+                                                            null)
+                                                          e.shortWallet!,
+                                                      ].join(' · '),
+                                                      maxLines: 1,
                                                       overflow:
                                                           TextOverflow.ellipsis,
                                                       style: TextStyle(
-                                                        fontSize: 14.5,
-                                                        fontWeight:
-                                                            FontWeight.w800,
-                                                        color: p.textPrimary,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                  if (e.isAutoSynced) ...[
-                                                    const SizedBox(width: 6),
-                                                    Container(
-                                                      padding:
-                                                          const EdgeInsets
-                                                              .symmetric(
-                                                        horizontal: 5,
-                                                        vertical: 1,
-                                                      ),
-                                                      decoration: BoxDecoration(
-                                                        color: p.accent
-                                                            .withValues(
-                                                          alpha: 0.14,
-                                                        ),
-                                                        borderRadius:
-                                                            BorderRadius
-                                                                .circular(5),
-                                                      ),
-                                                      child: Text(
-                                                        'AUTO',
-                                                        style: TextStyle(
-                                                          fontSize: 9,
-                                                          fontWeight:
-                                                              FontWeight.w800,
-                                                          color: p.accent,
-                                                        ),
+                                                        fontSize: 10.5,
+                                                        color: p.textMuted,
                                                       ),
                                                     ),
                                                   ],
                                                 ],
                                               ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                '${_fmtPrice(e.entryPriceUsd)} → ${_fmtPrice(e.effectivePriceUsd)}',
-                                                style:
-                                                    SystemMessageCard.monoStyle(
-                                                  fontSize: 11,
-                                                  color: p.textSecondary,
-                                                ),
-                                              ),
-                                              if (e.soldSymbol != null ||
-                                                  e.shortWallet != null) ...[
-                                                const SizedBox(height: 2),
+                                            ),
+                                            Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.end,
+                                              children: [
                                                 Text(
-                                                  [
-                                                    if (e.soldSymbol != null &&
-                                                        e.soldAmount != null)
-                                                      'Paid ${e.soldAmount! >= 1 ? e.soldAmount!.toStringAsFixed(2) : e.soldAmount!.toStringAsFixed(4)} ${e.soldSymbol}',
-                                                    if (e.shortWallet != null)
-                                                      e.shortWallet!,
-                                                  ].join(' · '),
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
+                                                  _fmtUsd(e.pnlUsd,
+                                                      signed: true),
+                                                  style: SystemMessageCard
+                                                      .monoStyle(
+                                                    fontSize: 13.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: c,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  '${pos ? '+' : ''}${e.pnlPct.toStringAsFixed(1)}% · ${_fmtUsd(e.amountUsd)}',
+                                                  style: SystemMessageCard
+                                                      .monoStyle(
                                                     fontSize: 10.5,
                                                     color: p.textMuted,
                                                   ),
                                                 ),
                                               ],
-                                            ],
-                                          ),
-                                        ),
-                                        Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.end,
-                                          children: [
-                                            Text(
-                                              _fmtUsd(e.pnlUsd, signed: true),
-                                              style:
-                                                  SystemMessageCard.monoStyle(
-                                                fontSize: 13.5,
-                                                fontWeight: FontWeight.w700,
-                                                color: c,
-                                              ),
                                             ),
-                                            Text(
-                                              '${pos ? '+' : ''}${e.pnlPct.toStringAsFixed(1)}% · ${_fmtUsd(e.amountUsd)}',
-                                              style:
-                                                  SystemMessageCard.monoStyle(
-                                                fontSize: 10.5,
+                                            const SizedBox(width: 8),
+                                            if (isOpening)
+                                              SizedBox(
+                                                width: 16,
+                                                height: 16,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color: p.accent,
+                                                ),
+                                              )
+                                            else
+                                              Icon(
+                                                Icons.chevron_right_rounded,
+                                                size: 18,
                                                 color: p.textMuted,
                                               ),
-                                            ),
                                           ],
                                         ),
-                                        const SizedBox(width: 4),
-                                        IconButton(
-                                          tooltip: 'Remove',
-                                          icon: Icon(
-                                            Icons.close_rounded,
-                                            size: 16,
-                                            color: p.textMuted,
-                                          ),
-                                          onPressed: () =>
-                                              appState.removeInvestment(e.id),
-                                        ),
-                                      ],
+                                      ),
                                     ),
                                   ),
                                 );

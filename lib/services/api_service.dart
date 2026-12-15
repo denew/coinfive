@@ -99,6 +99,9 @@ class PreparedSwapTx {
     required this.payAmount,
     required this.amountUsd,
     required this.priceImpactPct,
+    this.side = 'buy',
+    this.receiveCurrency,
+    this.receiveAmount,
   });
 
   final String txBase64;
@@ -106,6 +109,9 @@ class PreparedSwapTx {
   final double payAmount;
   final double amountUsd;
   final double priceImpactPct;
+  final String side;
+  final String? receiveCurrency;
+  final double? receiveAmount;
 }
 
 class ApiService {
@@ -603,6 +609,60 @@ class ApiService {
       payAmount: _toDouble(d['payAmount']),
       amountUsd: _toDouble(d['amountUsd'], fallback: amountUsd),
       priceImpactPct: _toDouble(d['priceImpactPct']),
+      side: 'buy',
+    );
+  }
+
+  /// Requests an unsigned Jupiter Swap v1 sell VersionedTransaction from Cloud
+  /// Functions (selling [sellPct]% of the wallet's balance of [inputMint] into
+  /// SOL or USDC) ready for Seeker MWA `signAndSendTransactions`.
+  Future<PreparedSwapTx> prepareJupiterSellSwap({
+    required String payer,
+    required String inputMint,
+    required String receiveCurrency,
+    required double sellPct,
+    int slippageBps = 200,
+  }) async {
+    final uri = Uri.parse('$baseUrl/prepareJupiterSwap');
+    final response = await http
+        .post(
+          uri,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'payer': payer,
+            'side': 'sell',
+            'inputMint': inputMint,
+            'receiveCurrency': receiveCurrency,
+            'sellPct': sellPct,
+            'slippageBps': slippageBps,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode != 200) {
+      String msg = 'Failed to build Jupiter sell swap (${response.statusCode})';
+      try {
+        final err = jsonDecode(response.body) as Map<String, dynamic>;
+        if (err['error'] != null) msg = err['error'].toString();
+      } catch (_) {}
+      throw StateError(msg);
+    }
+
+    final d = jsonDecode(response.body) as Map<String, dynamic>;
+    final txBase64 = (d['txBase64'] ?? '').toString();
+    if (txBase64.isEmpty) {
+      throw StateError('Jupiter returned an empty sell transaction.');
+    }
+    final recvCurr = (d['receiveCurrency'] ?? receiveCurrency).toString();
+    return PreparedSwapTx(
+      txBase64: txBase64,
+      payCurrency: recvCurr,
+      payAmount: _toDouble(d['payAmount']),
+      amountUsd: _toDouble(d['amountUsd']),
+      priceImpactPct: _toDouble(d['priceImpactPct']),
+      side: 'sell',
+      receiveCurrency: recvCurr,
+      receiveAmount: _toDouble(d['receiveAmount']),
     );
   }
 
